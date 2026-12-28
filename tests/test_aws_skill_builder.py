@@ -359,8 +359,7 @@ def test_readiness_check_rejects_page_without_training_button() -> None:
 def test_worker_follows_login_created_tab_for_expected_training() -> None:
     expected_url = (
         "https://skillbuilder.aws/admin/organization/modality/curriculum/"
-        "training/5d73636f-9539-4532-92df-94511a3c4bda"
-        "?orgId=9377416d-12ef-431d-a739-7a754f3321ba"
+        "training/test-course?orgId=test-org"
     )
 
     async def run() -> None:
@@ -370,7 +369,7 @@ def test_worker_follows_login_created_tab_for_expected_training() -> None:
                 context = await browser.new_context()
                 await context.route(
                     "https://skillbuilder.aws/**",
-                    lambda route: route.fulfill(body=_PAGE_HTML),
+                    lambda route: route.fulfill(body="<main>Training</main>"),
                 )
                 login_page = await context.new_page()
                 await login_page.set_content("<main>로그인 화면</main>")
@@ -392,8 +391,7 @@ def test_worker_follows_login_created_tab_for_expected_training() -> None:
 def test_worker_waits_for_login_created_training_tab() -> None:
     expected_url = (
         "https://skillbuilder.aws/admin/organization/modality/curriculum/"
-        "training/5d73636f-9539-4532-92df-94511a3c4bda"
-        "?orgId=9377416d-12ef-431d-a739-7a754f3321ba"
+        "training/test-course?orgId=test-org"
     )
 
     async def run() -> None:
@@ -403,7 +401,7 @@ def test_worker_waits_for_login_created_training_tab() -> None:
                 context = await browser.new_context()
                 await context.route(
                     "https://skillbuilder.aws/**",
-                    lambda route: route.fulfill(body=_PAGE_HTML),
+                    lambda route: route.fulfill(body="<main>Training</main>"),
                 )
                 login_page = await context.new_page()
                 await login_page.set_content("<main>로그인 화면</main>")

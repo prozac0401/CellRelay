@@ -7,12 +7,25 @@ and independent of an open CellRelay/Edge window on the developer's desktop.
 
 import os
 from pathlib import Path
+from types import SimpleNamespace
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import pytest
 from PySide6.QtGui import QFontDatabase
 from PySide6.QtWidgets import QApplication
+
+
+@pytest.fixture(scope="session")
+def sample_user():
+    """Supply local test data without committing an employee's identity."""
+    values = [os.getenv(f"CELLRELAY_TEST_{key}") for key in ("ID", "NAME", "TEAM")]
+    if not all(values):
+        pytest.skip("Set CELLRELAY_TEST_ID, CELLRELAY_TEST_NAME and CELLRELAY_TEST_TEAM")
+    user_id, name, team = values
+    return SimpleNamespace(
+        user_id=user_id, email=f"{user_id}@samsung.com", name=name, team=team
+    )
 
 
 @pytest.fixture(scope="session", autouse=True)

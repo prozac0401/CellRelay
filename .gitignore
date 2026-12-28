@@ -15,6 +15,7 @@ config/progress.json
 config/*.tmp
 [Tt][Ee][Ss][Tt].[Xx][Ll][Ss][Xx]
 [Tt][Ee][Ss][Tt].[Xx][Ll][Ss][Mm]
+text2.xlsx
 *.cellrelay-backup-*.xlsx
 .cellrelay-*.xlsx
 *.cellrelay-backup-*.xlsm

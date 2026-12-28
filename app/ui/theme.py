@@ -5,7 +5,6 @@ from __future__ import annotations
 from PySide6.QtGui import QFont
 from PySide6.QtWidgets import QWidget
 
-
 STYLESHEET = """
 QMainWindow, QWidget#AppRoot { background: #F4F6FA; color: #19243B; }
 QWidget#ScrollContent { background: #F4F6FA; }
@@ -19,6 +18,12 @@ QLabel#Subtitle, QLabel#Helper, QLabel#FieldLabel, QLabel#MetricLabel {
     color: #65738A;
 }
 QLabel#Subtitle { font-size: 12px; }
+QTabBar::tab { color: #52617A; background: #E8EDF5; border: 1px solid #E1E6EF;
+    border-radius: 8px; padding: 10px 15px; margin-left: 5px; font-weight: 600; }
+QTabBar::tab:hover { background: #DCE7FB; }
+QTabBar::tab:selected { color: #1D52CC; background: white; border-color: #8EAEF5; }
+QTabBar::tab:selected:focus { border: 2px solid #5082EE; padding: 9px 14px; }
+QTabBar::tab:disabled:!selected { color: #929BAD; background: #F1F3F7; }
 QLabel#SectionTitle { font-size: 16px; font-weight: 700; }
 QLabel#Step { color: #245FE5; background: #ECF2FF; border-radius: 10px;
     font-size: 12px; font-weight: 700; }

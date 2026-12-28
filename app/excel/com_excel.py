@@ -19,6 +19,8 @@ from zipfile import BadZipFile, ZipFile
 
 from openpyxl.utils import get_column_letter
 
+from app.excel.user_records import UserRecord, read_user_table
+
 logger = logging.getLogger(__name__)
 SUPPORTED_EXTENSIONS = {".xlsx", ".xlsm", ".xls", ".xlsb"}
 EXCEL_FILE_FILTER = "Excel Workbook (*.xlsx *.xlsm *.xls *.xlsb)"
@@ -232,9 +234,8 @@ def sheet_names(path: Path) -> list[str]:
             application = None
 
 
-def read_column(path: Path, sheet: str, column: int, start_row: int) -> tuple:
-    """Snapshot a contiguous input column, including zero and False values."""
-    values = []
+def _read_sheet(path: Path, sheet: str, read, *args):
+    """Keep all ranges in a snapshot in one read-only workbook."""
     with excel_application() as application:
         try:
             with open_workbook(application, path, read_only=True) as workbook:
@@ -243,14 +244,50 @@ def read_column(path: Path, sheet: str, column: int, start_row: int) -> tuple:
                         "Worksheets.Item", lambda: workbook.Worksheets.Item(sheet)
                     )
                     try:
-                        values = _column_values(worksheet, column, start_row)
+                        return read(worksheet, *args)
                     finally:
                         worksheet = None
                 finally:
                     workbook = None
         finally:
             application = None
-    return values
+
+
+def read_column(path: Path, sheet: str, column: int, start_row: int) -> tuple:
+    """Snapshot a contiguous input column, including zero and False values."""
+    return _read_sheet(path, sheet, _column_values, column, start_row)
+
+
+def read_user_records(
+    path: Path, sheet: str, column: int, start_row: int
+) -> list[UserRecord]:
+    return _read_sheet(path, sheet, _user_records, column, start_row)
+
+
+def _user_records(worksheet, column: int, start_row: int) -> list[UserRecord]:
+    def read(first, last, left, right):
+        address = f"{get_column_letter(left)}{first}:{get_column_letter(right)}{last}"
+        data = _com_call("Range.Value2.read", lambda: worksheet.Range(address).Value2)
+        return ((data,),) if first == last and left == right else data
+
+    used = None
+    try:
+        if start_row > int(_com_call("Rows.Count", lambda: worksheet.Rows.Count)):
+            raise ValueError("선택한 파일 형식의 Excel 범위를 벗어난 셀입니다.")
+        used = _com_call("Worksheet.UsedRange", lambda: worksheet.UsedRange)
+        last_row = (
+            int(_com_call("UsedRange.Row", lambda: used.Row))
+            + int(_com_call("UsedRange.Rows.Count", lambda: used.Rows.Count))
+            - 1
+        )
+        last_column = (
+            int(_com_call("UsedRange.Column", lambda: used.Column))
+            + int(_com_call("UsedRange.Columns.Count", lambda: used.Columns.Count))
+            - 1
+        )
+        return read_user_table(read, start_row, column, last_row, last_column)
+    finally:
+        used = worksheet = None
 
 
 def _column_values(worksheet, column: int, start_row: int) -> tuple:

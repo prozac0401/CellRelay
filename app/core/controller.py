@@ -14,6 +14,7 @@ from app.config.settings import AppSettings, RuntimeProgress, SettingsStore
 from app.core.state import AppState, ProgressSnapshot, StateMachine
 from app.excel.excel_reader import ExcelReader
 from app.excel.result_writer import ExcelWorker, signature
+from app.excel.user_records import UserRecord
 
 logger = logging.getLogger(__name__)
 
@@ -29,12 +30,15 @@ class CellRelayController(QObject):
     browser_status_changed = Signal(bool, str)
     target_ready_changed = Signal(bool)
     training_confirmed = Signal(str)
+    user_form_confirmed = Signal(str)
     next_start_cell_changed = Signal(str)
     shutdown_completed = Signal()
 
     _open_browser_command = Signal(str, str)
     _test_selector_command = Signal(str)
     _test_aws_page_command = Signal(str)
+    _test_user_form_command = Signal()
+    _add_user_command = Signal(int, object, str)
     _input_command = Signal(int, str, str, str)
     _wait_clear_command = Signal(int, str, int, int)
     _aws_assign_command = Signal(int, str, str)
@@ -62,6 +66,8 @@ class CellRelayController(QObject):
         self._shutting_down = False
         self._shutdown_started = False
         self._confirmed_training_url = ""
+        self._confirmed_user_form_url = ""
+        self._user_records: list[UserRecord] = []
         self._stopping = False
         self._stop_ack = False
         self._stop_error = ""
@@ -97,6 +103,8 @@ class CellRelayController(QObject):
         self._open_browser_command.connect(self._worker.open_browser)
         self._test_selector_command.connect(self._worker.test_selector)
         self._test_aws_page_command.connect(self._worker.test_aws_page)
+        self._test_user_form_command.connect(self._worker.test_user_form)
+        self._add_user_command.connect(self._worker.add_aws_user)
         self._input_command.connect(self._worker.input_text)
         self._wait_clear_command.connect(self._worker.wait_for_clear)
         self._aws_assign_command.connect(self._worker.assign_aws_user)
@@ -107,6 +115,8 @@ class CellRelayController(QObject):
         self._worker.browser_opened.connect(self._on_browser_opened)
         self._worker.selector_tested.connect(self._on_selector_tested)
         self._worker.aws_page_tested.connect(self._on_aws_page_tested)
+        self._worker.user_form_tested.connect(self._on_user_form_tested)
+        self._worker.user_verified.connect(self._on_user_verified)
         self._worker.text_inputted.connect(self._on_text_inputted)
         self._worker.clear_detected.connect(self._on_clear_detected)
         self._worker.assignment_stage_changed.connect(self._on_assignment_stage_changed)
@@ -137,6 +147,16 @@ class CellRelayController(QObject):
     @property
     def aws_page_ready(self) -> bool:
         return self._aws_page_ready
+
+    @property
+    def aws_add_user_ready(self) -> bool:
+        return bool(self._confirmed_user_form_url)
+
+    def _clear_user_form(self) -> None:
+        if self._confirmed_user_form_url:
+            self._confirmed_user_form_url = ""
+            self.user_form_confirmed.emit("")
+            self.target_ready_changed.emit(False)
 
     def load_excel(self, file_path: str) -> None:
         if self._active:
@@ -196,6 +216,7 @@ class CellRelayController(QObject):
         self._save_settings()
         self._target_check_in_progress = False
         self._set_aws_page_ready(False)
+        self._clear_user_form()
         self._set_message("브라우저를 열고 페이지에 접속하는 중입니다.")
         self._open_browser_command.emit(url, self._settings.browser_channel)
 
@@ -212,13 +233,18 @@ class CellRelayController(QObject):
         if self._active:
             self._set_message("작업을 중지한 뒤 페이지를 확인하세요.")
             return
-        if workflow_mode == "aws_skill_builder":
-            if self._target_check_in_progress:
-                self._set_message("AWS 페이지 확인이 이미 진행 중입니다.")
-                return
+        if self._target_check_in_progress:
+            self._set_message("AWS 페이지 확인이 이미 진행 중입니다.")
+            return
+        self._clear_user_form()
+        if workflow_mode in {"aws_skill_builder", "aws_add_user"}:
             self._set_aws_page_ready(False)
             self._target_check_in_progress = True
             self._worker.reset_control_flags()
+            if workflow_mode == "aws_add_user":
+                self._set_message("개별 사용자 추가 화면과 입력란을 확인하고 있습니다.")
+                self._test_user_form_command.emit()
+                return
             self._set_message(
                 "수동 로그인과 교육 상세 페이지 준비 상태를 확인하는 중입니다."
             )
@@ -258,8 +284,10 @@ class CellRelayController(QObject):
                 raise ValueError(
                     "URL이 변경되었습니다. 브라우저 열기를 다시 실행하세요."
                 )
-            if workflow_mode not in {"text_clear", "aws_skill_builder"}:
+            if workflow_mode not in {"text_clear", "aws_skill_builder", "aws_add_user"}:
                 raise ValueError(f"지원하지 않는 동작 방식입니다: {workflow_mode}")
+            if workflow_mode == "aws_add_user" and not self.aws_add_user_ready:
+                raise ValueError("로그인 후 빈 개별 사용자 추가 화면에서 '추가 화면 확인'을 누르세요.")
             if workflow_mode == "aws_skill_builder" and not self._aws_page_ready:
                 raise ValueError(
                     "수동 로그인 후 교육 상세 페이지에서 "
@@ -270,7 +298,14 @@ class CellRelayController(QObject):
             if self.state is AppState.ERROR:
                 return
             self._excel.select_sheet(sheet)
-            self._excel.set_start_cell(start_cell)
+            self._user_records = []
+            if workflow_mode == "aws_add_user":
+                self._user_records = self._excel.read_user_records(start_cell)
+                if not self._user_records:
+                    raise ValueError("시작 셀의 사용자 ID가 비어 있습니다.")
+            else:
+                self._clear_user_form()
+                self._excel.set_start_cell(start_cell)
             total_items = self._excel.estimate_total_items()
 
             self._settings.excel_file = str(requested_path)
@@ -310,6 +345,7 @@ class CellRelayController(QObject):
             self._queue_current_value()
         except Exception as exc:
             self._active = False
+            self._user_records.clear()
             logger.exception("Could not start job")
             self._transition_to_error(f"작업을 시작하지 못했습니다: {exc}")
 
@@ -377,12 +413,24 @@ class CellRelayController(QObject):
         self._run_id += 1
         if (
             not self._terminal_outcome
+            and self._last_stage in {"ADD_USER_SUBMITTING", "ADD_USER_VERIFYING"}
+            and not self._stop_error
+        ):
+            self._stop_error = (
+                "사용자 추가 요청 도중 중지했습니다. 다시 시작하기 전에 "
+                "AWS에서 해당 사용자의 팀, 역할과 구독을 확인하세요."
+            )
+            self._last_error = "STOPPED_UNCONFIRMED: " + self._stop_error
+        if (
+            not self._terminal_outcome
             and self._last_stage
             in {"ASSIGNING_USER", "CONFIRMING_ASSIGNMENT", "ASSIGNMENT_SUBMITTED"}
             and not self._stop_error
         ):
             self._stop_error = "할당 도중 중지했습니다. 웹에서 실제 등록 여부를 확인한 뒤 재시작 셀을 결정하세요."
             self._last_error = "STOPPED_UNCONFIRMED: " + self._stop_error
+        self._clear_user_form()
+        self._user_records.clear()
         self._transition(AppState.ERROR if self._stop_error else AppState.READY)
         self._set_message(
             self._stop_error
@@ -434,7 +482,7 @@ class CellRelayController(QObject):
             self._transition(target)
         message = (
             f"브라우저를 열었습니다. ({browser_name}) "
-            "필요하면 수동 로그인 후 교육 상세 페이지에서 AWS 페이지 확인을 누르세요."
+            "로그인 후 선택한 작업의 대상 화면을 열고 확인 버튼을 누르세요."
         )
         self._set_message(message)
         self.browser_status_changed.emit(True, message)
@@ -467,6 +515,20 @@ class CellRelayController(QObject):
             logger.info("AWS page test passed: %s", actual_url)
         else:
             logger.warning("AWS page test failed: %s", message)
+
+    @Slot(bool, str, str)
+    def _on_user_form_tested(self, success: bool, message: str, actual_url: str) -> None:
+        self._target_check_in_progress = False
+        self._confirmed_user_form_url = actual_url if success else ""
+        self.user_form_confirmed.emit(self._confirmed_user_form_url)
+        self.target_ready_changed.emit(self.aws_add_user_ready)
+        self._set_message(message)
+        self.selector_test_result.emit(self.aws_add_user_ready, message)
+
+    @Slot(int, str)
+    def _on_user_verified(self, run_id: int, cell: str) -> None:
+        if self._settings.workflow_mode == "aws_add_user" and cell == self._progress.current_cell:
+            self._complete_current_item(run_id, "AWS 사용자 이메일, 팀별 학습자 역할 및 활성 구독 확인")
 
     @Slot(int, str)
     def _on_text_inputted(self, run_id: int, actual_value: str) -> None:
@@ -650,15 +712,14 @@ class CellRelayController(QObject):
 
             # Persist completion before advancing. If the process stops here,
             # recovery data tells future code not to resend this cell.
-            completion_phase = (
-                "AWS_ASSIGNMENT_SKIPPED"
-                if skipped
-                else (
-                    "AWS_ASSIGNMENT_SUBMITTED"
-                    if self._settings.workflow_mode == "aws_skill_builder"
-                    else "CLEARED"
-                )
-            )
+            if skipped:
+                completion_phase = "AWS_ASSIGNMENT_SKIPPED"
+            elif self._settings.workflow_mode == "aws_add_user":
+                completion_phase = "AWS_USER_VERIFIED"
+            elif self._settings.workflow_mode == "aws_skill_builder":
+                completion_phase = "AWS_ASSIGNMENT_SUBMITTED"
+            else:
+                completion_phase = "CLEARED"
             self._terminal_outcome = completion_phase
             self._save_runtime(completion_phase)
             self._needs_advance = True
@@ -709,11 +770,13 @@ class CellRelayController(QObject):
             self.browser_status_changed.emit(False, message)
             self._transition_to_error(f"브라우저를 열지 못했습니다: {message}")
             return
-        if operation in {"input_text", "wait_for_clear", "aws_assign_user"}:
+        if operation in {"input_text", "wait_for_clear", "aws_assign_user", "aws_add_user"}:
             if run_id != self._run_id or not self._active:
                 return
             if operation == "aws_assign_user":
                 self._record_excel_error(message, "error")
+            elif operation == "aws_add_user":
+                self._last_error = f"{self._last_stage}: {message}"
             self._fail_active_job(f"브라우저 작업에 실패했습니다: {message}")
             return
         self._set_message(message)
@@ -733,6 +796,10 @@ class CellRelayController(QObject):
             message = "빈 셀에 도달하여 작업을 완료했습니다."
             if self._settings.workflow_mode == "aws_skill_builder":
                 message += " 관리자가 최종 등록 명단을 별도로 확보하여 대조하세요."
+            elif self._settings.workflow_mode == "aws_add_user":
+                self._clear_user_form()
+                self._user_records.clear()
+                message += " 사용자별 팀, 학습자 역할과 활성 구독을 확인했습니다."
             self._set_message(message)
             self._save_runtime_safely("COMPLETED")
             logger.info(
@@ -740,7 +807,14 @@ class CellRelayController(QObject):
             )
             return
         self._transition(AppState.INPUTTING)
-        if self._settings.workflow_mode == "aws_skill_builder":
+        if self._settings.workflow_mode == "aws_add_user":
+            record = self._user_records[self._progress.processed_count]
+            if record.cell != self._progress.current_cell:
+                raise RuntimeError("확인한 사용자와 현재 셀의 위치가 다릅니다.")
+            self._set_message(f"{record.cell} 사용자 추가를 시작합니다.")
+            self._save_runtime("OPENING_USER_FORM")
+            self._add_user_command.emit(self._run_id, record, self._confirmed_user_form_url)
+        elif self._settings.workflow_mode == "aws_skill_builder":
             self._set_message(
                 f"{self._excel.current_cell_address} 사용자 할당을 시작합니다."
             )
@@ -770,7 +844,10 @@ class CellRelayController(QObject):
             sheet=self._settings.sheet,
             start_cell=self._settings.start_cell,
             current_cell=self._progress.current_cell,
-            current_value=self._progress.current_value,
+            current_value=(
+                "" if self._settings.workflow_mode == "aws_add_user"
+                else self._progress.current_value
+            ),
             last_completed_cell=self._last_completed_cell,
             last_skipped_cell=self._last_skipped_cell,
             processed_count=self._progress.processed_count,

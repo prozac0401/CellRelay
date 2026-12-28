@@ -18,10 +18,12 @@ from playwright.async_api import (
 )
 from PySide6.QtCore import QObject, Signal, Slot
 
+from app.browser.aws_add_user import AwsAddUser
 from app.browser.aws_skill_builder import (
     AwsAssignmentCancelled,
     AwsSkillBuilderAssignment,
 )
+from app.excel.user_records import UserRecord
 
 logger = logging.getLogger(__name__)
 
@@ -158,6 +160,8 @@ class BrowserWorker(QObject):
     browser_opened = Signal(str, str)
     selector_tested = Signal(bool, str, int)
     aws_page_tested = Signal(bool, str, str)
+    user_form_tested = Signal(bool, str, str)
+    user_verified = Signal(int, str)
     text_inputted = Signal(int, str)
     clear_detected = Signal(int)
     assignment_stage_changed = Signal(int, str, str)
@@ -175,6 +179,8 @@ class BrowserWorker(QObject):
         self._browser: Browser | None = None
         self._context: BrowserContext | None = None
         self._page: Page | None = None
+        self._user_page: Page | None = None
+        self._user_return_url = ""
         self._browser_name = ""
         self._stop_event = threading.Event()
         self._pause_event = threading.Event()
@@ -208,6 +214,7 @@ class BrowserWorker(QObject):
             self._emit_failure("open_browser", 0, exc)
 
     async def _open_browser(self, url: str, channel: str) -> None:
+        self._user_page = None
         await self._ensure_playwright()
         if self._browser is None or not self._browser.is_connected():
             assert self._playwright is not None
@@ -301,6 +308,86 @@ class BrowserWorker(QObject):
         )
         logger.info("AWS training page readiness check passed: %s", actual_url)
         self.aws_page_tested.emit(True, message, actual_url)
+
+    async def _user_checkpoint(self) -> bool:
+        paused = False
+        while self._pause_event.is_set() and not self._stop_event.is_set():
+            paused = True
+            await asyncio.sleep(0.1)
+        if self._stop_event.is_set():
+            raise AwsAssignmentCancelled("사용자 추가 작업을 중지했습니다.")
+        return paused
+
+    def _user_workflow(self, page: Page, run_id: int) -> AwsAddUser:
+        async def stage(code: str, message: str) -> None:
+            if run_id:
+                self.assignment_stage_changed.emit(run_id, code, message)
+
+        return AwsAddUser(page, checkpoint=self._user_checkpoint, stage=stage)
+
+    @Slot()
+    def test_user_form(self) -> None:
+        self._user_page = None
+        try:
+            url = self._run_async(self._verify_user_form())
+        except Exception as exc:  # noqa: BLE001 - report Qt slot failures to the controller.
+            self.user_form_tested.emit(False, f"사용자 추가 화면 확인 실패: {exc}", "")
+            return
+        self.user_form_tested.emit(True, "개별 사용자 추가 화면을 확인했습니다.", url)
+
+    def _user_forms(self) -> list[Page]:
+        return [
+            page for page in (self._context.pages if self._context else [])
+            if not page.is_closed() and AwsAddUser.is_add_page(page.url)
+        ]
+
+    async def _verify_user_form(self, timeout_seconds: float = 15) -> str:
+        # Manual login/navigation may have happened while the worker's asyncio
+        # loop was idle. Process Playwright events before trusting the tab list.
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + timeout_seconds
+        while True:
+            await asyncio.sleep(0.15)
+            await self._user_checkpoint()
+            pages = self._user_forms()
+            if pages or loop.time() >= deadline:
+                break
+        if len(pages) != 1:
+            raise RuntimeError(
+                "CellRelay에서 연 브라우저에 Admin → Users → Add individual user "
+                "화면을 하나만 열어 주세요."
+            )
+        page = pages[0]
+        url = await self._user_workflow(page, 0).verify()
+        if self._user_forms() != [page] or page.url != url:
+            raise RuntimeError("검사 중 사용자 추가 탭이 변경되었습니다. 다시 확인하세요.")
+        self._page = self._user_page = page
+        self._user_return_url = url
+        return url
+
+    @Slot(int, object, str)
+    def add_aws_user(self, run_id: int, record: UserRecord, expected_url: str) -> None:
+        try:
+            page = self._user_page
+            if (
+                page is None or page.is_closed() or page is not self._page
+                or page.url != self._user_return_url
+            ):
+                raise RuntimeError("확인한 탭이 닫히거나 변경되었습니다. 추가 화면을 다시 확인하세요.")
+            self._run_async(
+                self._user_workflow(page, run_id).add(
+                    expected_url, record.email, record.name, record.team
+                )
+            )
+        except AwsAssignmentCancelled:
+            self.operation_cancelled.emit(run_id, "aws_add_user")
+        except Exception as exc:  # noqa: BLE001 - never unwind across a Qt slot.
+            # Playwright traces may contain the submitted personal data.
+            message = str(exc) if isinstance(exc, RuntimeError) else "브라우저 상태를 확인하세요."
+            self.operation_failed.emit("aws_add_user", run_id, message, type(exc).__name__)
+        else:
+            self._user_return_url = page.url
+            self.user_verified.emit(run_id, record.cell)
 
     @Slot(int, str, str, str)
     def input_text(self, run_id: int, selector: str, text: str, method: str) -> None:
@@ -466,6 +553,7 @@ class BrowserWorker(QObject):
             logger.exception("Browser shutdown failed")
         finally:
             self._page = None
+            self._user_page = None
             self._context = None
             self._browser = None
             self._playwright = None

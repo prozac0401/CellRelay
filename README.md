@@ -1,9 +1,29 @@
 # CellRelay
 
-CellRelay는 Excel 파일의 한 열을 위에서 아래로 읽어 웹 작업을 순차 수행하는
-Windows 데스크톱 프로그램입니다. 현재 기본 동작은 AWS Skill Builder 교육 상세
-페이지에서 Excel의 사용자 식별값을 한 명씩 검색하고 교육에 자동 할당하는
-것입니다. 기존의 범용 Text Clear 감지 방식도 선택적으로 유지합니다.
+CellRelay는 Excel 명단을 행 단위로 처리하는 Windows 데스크톱 프로그램입니다.
+**교육 할당 · Text Clear** 탭에서 AWS Skill Builder 교육을 할당하거나 텍스트 입력을
+자동화합니다. **사용자 추가** 탭에서는 AWS 조직에 학습자를 추가하고 구독을 할당합니다.
+
+## v0.4.0 사용자 추가
+
+1. **사용자 추가** 탭을 선택하고 Excel 파일과 시트를 지정합니다.
+2. ID가 시작하는 셀을 지정합니다. 기본값은 `B5`입니다. 이 경우 `B4`는 ID, `C4`는
+   `Name`, `D4`는 `Team`으로 준비합니다. 이름은 ID 바로 오른쪽에서 읽고, 팀은 같은
+   제목 행에서 `Team` 열을 찾습니다. 다른 위치에 있는 Team 열도 사용할 수 있습니다.
+3. **브라우저 열기**를 누르고 직접 로그인합니다. **Workspace → Admin → Users**에서
+   **Import users & assign training** 옆 화살표를 눌러 **Add individual user**를 엽니다.
+4. 빈 사용자 추가 화면을 하나만 열고 **추가 화면 확인**을 누릅니다. 표시된 조직 주소,
+   실제 사용자 명단, 중복 행과 구독 잔여 좌석을 확인한 후 **추가 시작**을 누릅니다.
+5. 프로그램은 첫 빈 ID까지 명단을 미리 검사합니다. 각 ID에 `@samsung.com`을 붙이고
+   이름을 입력한 후 Learner와 이름이 정확히 일치하는 팀 하나를 선택합니다.
+   Assign subscription을 체크하고 Add를 한 번 누릅니다.
+6. 상세 화면에서 이메일, 해당 팀의 Learner 역할, 해당 팀의 Active 구독을 확인해야
+   다음 행으로 이동합니다. 각 행마다 같은 조직의 새 양식을 사용합니다.
+
+**새 계정으로 처음 운영할 때**는 한 행만 담은 파일로 구독 좌석과 초대 메일을 먼저
+확인하세요. 기존 계정의 반복 처리 결과만으로는 신규 계정의 동작을 판단할 수 없습니다.
+오류가 나면 자동으로 다시 제출하지 않습니다.
+[운영 전 확인과 중단 후 재개 방법](docs/add-individual-users.md)을 참고하세요.
 
 ## v0.3.3 재개 안내
 
@@ -162,10 +182,12 @@ CellRelay/
 │  ├─ ui/main_window.py            # 화면 구성과 Signal 기반 표시 갱신
 │  ├─ ui/theme.py                  # 공통 색상, 글꼴, 포커스/상태별 스타일
 │  ├─ excel/excel_reader.py        # COM 우선 단일 열 읽기 / OOXML 대체 경로
+│  ├─ excel/user_records.py        # 사용자 추가용 ID, Name, Team 명단 검증
 │  ├─ excel/com_excel.py           # COM 초기화, 값 읽기, 저장 사본 재열기 검증
 │  ├─ excel/result_writer.py       # 별도 QThread의 오류 열 저장/백업/원본 보존
 │  ├─ browser/browser_worker.py    # QThread에서 실행되는 Playwright 작업
 │  ├─ browser/aws_skill_builder.py # AWS 전용 검색/일치 검사/체크/완료 버튼 처리
+│  ├─ browser/aws_add_user.py      # 조직 사용자 추가 및 팀별 역할과 구독 확인
 │  ├─ browser/aws_labels.py        # 한국어/영어 접근성 이름 사전
 │  ├─ browser/search_observer.py   # 검색값 관련 요청 완료/실패 관찰
 │  ├─ core/controller.py           # 작업 순서, pause/resume/stop, 안전한 행 이동
@@ -226,7 +248,7 @@ python -m playwright install chromium
 수 없으면 Playwright Chromium으로 한 번 fallback합니다. fallback을 사용하려면
 위의 `playwright install chromium` 단계가 필요합니다.
 
-## 실행
+## 실행 및 교육 할당
 
 ```powershell
 python main.py
@@ -310,6 +332,11 @@ python -m pip install -r requirements-dev.txt
 python -m pytest
 ```
 
+사용자 추가 테스트에는 승인된 테스트 계정의 도메인 없는 ID와 이름, 정확한 팀명을
+각각 환경 변수 `CELLRELAY_TEST_ID`, `CELLRELAY_TEST_NAME`, `CELLRELAY_TEST_TEAM`으로
+지정합니다. 변수가 없으면 해당 데이터가 필요한 테스트는 건너뜁니다.
+브라우저 요청을 로컬 응답으로 대체하며 실제 계정 정보는 소스에 기록하지 않습니다.
+
 테스트에는 실제 Edge를 headless로 사용하는 한국어/영어 AWS 모의 페이지가 포함됩니다.
 메뉴, Enter 검색, 정확한 ID 검사, 취소/다음 사람, 등록 체크박스와 완료 버튼 처리,
 메인 사용자 표가 없거나 다른 페이지/대기 상태여도 연속 진행, 다음 버튼 재탐색,
@@ -365,5 +392,5 @@ EXE에서 생성되는 설정, 진행 상태, 로그는 다음 사용자 폴더�
 %LOCALAPPDATA%\CellRelay\logs
 ```
 
-로컬 실사용 점검용 `test.xlsx`/`test.xlsm` 파일은 대소문자와 관계없이 Git에서
-제외됩니다. 자동 생성되는 Excel 백업/임시 파일 역시 Git과 배포에서 제외됩니다.
+로컬 실사용 점검용 `test.xlsx`, `test.xlsm`, `text2.xlsx` 및 자동 생성되는 Excel
+백업과 임시 파일은 Git과 배포에서 제외됩니다.

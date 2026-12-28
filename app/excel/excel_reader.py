@@ -1,4 +1,4 @@
-"""Single-column, row-by-row Excel reader for CellRelay."""
+"""Row-by-row Excel input and validated user registration batches."""
 
 from __future__ import annotations
 
@@ -15,6 +15,7 @@ from openpyxl.workbook.workbook import Workbook
 from openpyxl.worksheet.worksheet import Worksheet
 
 from app.excel import com_excel
+from app.excel.user_records import UserRecord, read_user_table
 
 _CELL_RE = re.compile(r"^([A-Za-z]{1,3})([1-9][0-9]*)$")
 _MAX_EXCEL_COLUMN = 16_384
@@ -148,6 +149,11 @@ class ExcelReader:
 
     def set_start_cell(self, address: str) -> None:
         """Set the initial coordinate while preserving its column thereafter."""
+        self._set_position(address)
+        if self._backend == "com":
+            self._require_column_values()
+
+    def _set_position(self, address: str) -> None:
         self._require_selected_sheet()
         normalized = address.strip().upper()
         match = _CELL_RE.fullmatch(normalized)
@@ -165,8 +171,45 @@ class ExcelReader:
         self._start_row = row
         self._total_items_cache = None
         self._column_values = None
+
+    def read_user_records(self, start_cell: str | None = None) -> list[UserRecord]:
+        """Validate the full batch without moving past the first ID.
+
+        Passing the start cell directly avoids opening Excel a second time
+        for the single-column snapshot used in the other workflows.
+        """
+        if start_cell is not None:
+            self._set_position(start_cell)
+        self._require_selected_sheet()
+        assert self._path is not None and self._selected_sheet is not None
+        self._check_source()
+        try:
+            if self._backend == "com":
+                records = com_excel.read_user_records(
+                    self._path, self._selected_sheet, self._column, self._start_row
+                )
+            else:
+                worksheet = self._require_worksheet()
+
+                def read(first, last, left, right):
+                    rows = worksheet.iter_rows(
+                        min_row=first, max_row=last, min_col=left, max_col=right
+                    )
+                    return tuple(
+                        tuple(cell.value if cell.data_type != "e" else False for cell in row)
+                        for row in rows
+                    )
+
+                records = read_user_table(
+                    read, self._start_row, self._column, worksheet.max_row, worksheet.max_column
+                )
+        except Exception as exc:
+            raise ExcelReaderError(f"사용자 목록을 읽지 못했습니다: {exc}") from exc
+        self._check_source()
         if self._backend == "com":
-            self._require_column_values()
+            self._column_values = tuple(r.email.partition("@")[0] for r in records)
+        self._total_items_cache = len(records)
+        return records
 
     def advance(self) -> str:
         """Move exactly one row only after the controller records completion."""
@@ -213,15 +256,19 @@ class ExcelReader:
         if self._selected_sheet is None:
             raise ExcelReaderError("먼저 Sheet를 선택하세요.")
 
+    def _check_source(self) -> None:
+        assert self._path is not None
+        stat = self._path.stat()
+        if (stat.st_mtime_ns, stat.st_size) != self._source_signature:
+            raise ExcelReaderError(
+                "Excel 파일이 외부에서 변경되었습니다. 다시 불러오세요."
+            )
+
     def _require_column_values(self) -> tuple:
         self._require_selected_sheet()
         if self._column_values is None:
             assert self._path is not None and self._selected_sheet is not None
-            stat = self._path.stat()
-            if (stat.st_mtime_ns, stat.st_size) != self._source_signature:
-                raise ExcelReaderError(
-                    "Excel 파일이 외부에서 변경되었습니다. 다시 불러오세요."
-                )
+            self._check_source()
             values = com_excel.read_column(
                 self._path, self._selected_sheet, self._column, self._start_row
             )

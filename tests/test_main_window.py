@@ -22,6 +22,7 @@ class FakeController(QObject):
     message_changed = Signal(str)
     target_ready_changed = Signal(bool)
     training_confirmed = Signal(str)
+    user_form_confirmed = Signal(str)
     next_start_cell_changed = Signal(str)
     shutdown_completed = Signal()
 
@@ -31,6 +32,7 @@ class FakeController(QObject):
         self.state = AppState.IDLE
         self.progress = ProgressSnapshot()
         self.aws_page_ready = False
+        self.aws_add_user_ready = False
         self.calls = []
 
     def load_excel(self, path):
@@ -68,6 +70,11 @@ class FakeController(QObject):
         self.aws_page_ready = ready
         self.target_ready_changed.emit(ready)
 
+    def set_user_form(self, url):
+        self.aws_add_user_ready = bool(url)
+        self.user_form_confirmed.emit(url)
+        self.target_ready_changed.emit(bool(url))
+
     def set_progress(self, **values):
         self.progress = ProgressSnapshot(**values)
         self.progress_changed.emit(self.progress)
@@ -98,6 +105,8 @@ def test_idle_is_safe_and_uses_login_url(window):
     assert view.url_edit.text() == AWS_LOGIN_URL
     assert view.start_cell_edit.text() == "B5"
     assert view.workflow_combo.currentData() == "aws_skill_builder"
+    assert view.workflow_tabs.currentIndex() == 0
+    assert view.workflow_tabs.tabText(1) == "사용자 추가"
     assert view.browse_button.isEnabled()
     assert view.open_browser_button.isEnabled()
     assert view.test_selector_button.isEnabled()
@@ -144,6 +153,114 @@ def test_modes_show_only_relevant_target_settings(window, qapp):
     assert not view.start_button.isEnabled()
 
 
+USER_FORM = "https://skillbuilder.aws/admin/organization/user/add?orgId=fixture"
+
+
+def test_user_tab_preserves_shared_settings_and_separates_verification(window, qapp):
+    view, controller = window
+    controller.set_state(AppState.READY)
+    controller.set_target_ready(True)
+    controller.sheets_changed.emit(["Data"])
+    view.start_cell_edit.setText("B8")
+    tabs = view.workflow_tabs
+    QTest.mouseClick(tabs, Qt.MouseButton.LeftButton, pos=tabs.tabRect(1).center())
+    settle(qapp)
+    assert not view.workflow_combo.isVisible()
+    assert not view.training_url_edit.isVisible()
+    assert not view.selector_edit.isVisible()
+    assert view.user_form_url_edit.isVisible()
+    assert view.user_form_url_edit.isReadOnly()
+    assert not view.start_button.isEnabled()
+    assert view.start_cell_label.text() == "ID 시작 셀"
+    assert view.test_selector_button.text() == "추가 화면 확인"
+    assert "Name" in view.excel_description.text()
+    assert "Team" in view.excel_description.text()
+    assert "@samsung.com" in view.guide_label.text()
+    assert "Learner" in view.guide_label.text()
+    assert view.start_cell_edit.text() == "B8"
+    assert view.sheet_combo.currentText() == "Data"
+
+    view.test_selector_button.click()
+    assert controller.calls == [
+        ("test_target", "aws_add_user", "textarea", AWS_LOGIN_URL),
+    ]
+    controller.set_target_ready(False)
+    tabs.setCurrentIndex(0)
+    # A delayed user-form result cannot enable the training job.
+    controller.set_user_form(USER_FORM)
+    assert not view.start_button.isEnabled()
+    assert not view.user_form_url_edit.isVisible()
+    assert not view.training_url_edit.text()
+    tabs.setCurrentIndex(1)
+    assert view.start_button.isEnabled()
+    assert view.user_form_url_edit.text() == USER_FORM
+    controller.set_user_form("")
+    assert not view.start_button.isEnabled()
+    assert not view.user_form_url_edit.text()
+
+
+def test_text_mode_preserved_when_switching_tabs(window):
+    view, controller = window
+    controller.set_state(AppState.READY)
+    view.workflow_combo.setCurrentIndex(view.workflow_combo.findData("text_clear"))
+    view.selector_edit.setText("#entry")
+    view.workflow_tabs.setCurrentIndex(1)
+    assert not view.selector_edit.isVisible()
+    assert not view.start_button.isEnabled()
+    view.workflow_tabs.setCurrentIndex(0)
+    assert view.selector_edit.isVisible()
+    assert view.selector_edit.text() == "#entry"
+    assert view.start_button.isEnabled()
+
+
+def test_saved_user_mode_reopens_on_its_tab_without_saved_confirmation(qapp):
+    controller = FakeController()
+    controller.settings.workflow_mode = "aws_add_user"
+    controller.state = AppState.READY
+    view = MainWindow(controller)
+    try:
+        assert view.workflow_tabs.currentIndex() == 1
+        assert not view.user_form_url_edit.text()
+        assert not view.start_button.isEnabled()
+        assert not controller.calls
+    finally:
+        view.deleteLater()
+
+
+def test_user_add_confirmation_defaults_to_no_and_forwards_only_when_accepted(
+    window, monkeypatch
+):
+    view, controller = window
+    controller.sheets_changed.emit(["Data"])
+    view.workflow_tabs.setCurrentIndex(1)
+    controller.set_state(AppState.READY)
+    controller.set_user_form(USER_FORM)
+    answers = iter((QMessageBox.StandardButton.No, QMessageBox.StandardButton.Yes))
+
+    def confirm(parent, title, text, choices, default):
+        assert "사용자 추가" in title
+        assert USER_FORM in text
+        assert "구독" in text and "초대 메일" in text
+        assert default == QMessageBox.StandardButton.No
+        return next(answers)
+
+    monkeypatch.setattr(QMessageBox, "question", confirm)
+    view.start_button.click()
+    assert not controller.calls
+    view.start_button.click()
+    assert len(controller.calls) == 1
+    action, args = controller.calls[0]
+    assert action == "start_job"
+    assert args["workflow_mode"] == "aws_add_user"
+    assert args["start_cell"] == "B5"
+    assert args["sheet"] == "Data"
+    controller.set_state(AppState.INPUTTING)
+    assert not view.workflow_tabs.isEnabled()
+    assert not view.start_button.isEnabled()
+    assert view.pause_button.isEnabled()
+    assert view.stop_button.isEnabled()
+
+
 @pytest.mark.parametrize(
     ("state", "can_pause", "can_resume", "can_stop"),
     [
@@ -167,6 +284,7 @@ def test_active_state_controls_remain_safe(
         view.url_edit,
         view.selector_edit,
         view.workflow_combo,
+        view.workflow_tabs,
         view.open_browser_button,
         view.test_selector_button,
         view.start_button,
@@ -237,12 +355,15 @@ def test_unknown_progress_does_not_show_spurious_completion(window):
         (1500, 1000),
     ],
 )
-@pytest.mark.parametrize("mode", ["aws_skill_builder", "text_clear"])
+@pytest.mark.parametrize("mode", ["aws_skill_builder", "text_clear", "aws_add_user"])
 def test_responsive_window_keeps_controls_reachable_without_horizontal_scroll(
     window, qapp, size, mode
 ):
     view, controller = window
-    view.workflow_combo.setCurrentIndex(view.workflow_combo.findData(mode))
+    if mode == "aws_add_user":
+        view.workflow_tabs.setCurrentIndex(1)
+    else:
+        view.workflow_combo.setCurrentIndex(view.workflow_combo.findData(mode))
     controller.set_progress(
         current_cell="B17000",
         current_value="long-identifier-" * 100,
@@ -263,16 +384,18 @@ def test_responsive_window_keeps_controls_reachable_without_horizontal_scroll(
         view.sheet_combo,
         view.start_cell_edit,
         view.url_edit,
-        view.workflow_combo,
+        view.workflow_tabs,
         view.open_browser_button,
         view.test_selector_button,
         view.start_button,
         view.stop_button,
         view.progress_bar,
     ]
-    essential.append(
-        view.selector_edit if mode == "text_clear" else view.training_url_edit
-    )
+    if mode == "aws_add_user":
+        essential.append(view.user_form_url_edit)
+    else:
+        essential.append(view.workflow_combo)
+        essential.append(view.selector_edit if mode == "text_clear" else view.training_url_edit)
     for control in essential:
         assert control.isVisible(), control.objectName()
         point = control.mapTo(view, QPoint(0, 0))
@@ -375,7 +498,7 @@ def test_browser_and_target_buttons_forward_only_user_intent(window):
     ]
 
 
-@pytest.mark.parametrize("combo_name", ["sheet_combo", "workflow_combo"])
+@pytest.mark.parametrize("combo_name", ["sheet_combo", "workflow_combo", "workflow_tabs"])
 @pytest.mark.parametrize("wheel_delta", [-120, 120])
 @pytest.mark.parametrize("focused", [False, True])
 def test_scrolling_settings_does_not_change_closed_combo_selection(
@@ -390,7 +513,8 @@ def test_scrolling_settings_does_not_change_closed_combo_selection(
     settle(qapp)
     original_index = combo.currentIndex()
     original_mode = view.workflow_combo.currentData()
-    assert not combo.view().isVisible()
+    if combo is not view.workflow_tabs:
+        assert not combo.view().isVisible()
     event = QWheelEvent(
         QPointF(combo.rect().center()),
         QPointF(combo.mapToGlobal(combo.rect().center())),

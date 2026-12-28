@@ -5,7 +5,16 @@ from __future__ import annotations
 from pathlib import Path
 
 from PySide6.QtCore import QSize, Qt, QTimer
-from PySide6.QtGui import QColor, QCloseEvent, QPaintEvent, QPainter, QPainterPath, QPen, QResizeEvent, QWheelEvent
+from PySide6.QtGui import (
+    QCloseEvent,
+    QColor,
+    QPainter,
+    QPainterPath,
+    QPaintEvent,
+    QPen,
+    QResizeEvent,
+    QWheelEvent,
+)
 from PySide6.QtWidgets import (
     QBoxLayout,
     QComboBox,
@@ -21,6 +30,7 @@ from PySide6.QtWidgets import (
     QPushButton,
     QScrollArea,
     QSizePolicy,
+    QTabBar,
     QVBoxLayout,
     QWidget,
 )
@@ -87,6 +97,23 @@ class ChoiceComboBox(QComboBox):
             event.ignore()
 
 
+class WorkflowTabs(QTabBar):
+    """Select a workflow while sharing the Excel, progress and action panels."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.setAccessibleName("작업 선택")
+        self.setDrawBase(False)
+        self.setExpanding(False)
+        self.setUsesScrollButtons(False)
+        self.addTab("교육 할당 · Text Clear")
+        self.addTab("사용자 추가")
+
+    def wheelEvent(self, event: QWheelEvent) -> None:
+        # Do not switch the task when scrolling over the fixed header.
+        event.ignore()
+
+
 class MainWindow(QMainWindow):
     """Render state and forward user intent to CellRelayController."""
 
@@ -94,7 +121,6 @@ class MainWindow(QMainWindow):
         super().__init__()
         self._controller = controller
         self._saved_settings = controller.settings
-        self._aws_page_ready = controller.aws_page_ready
         self._closing = False
         self._can_close = False
         self.setWindowTitle(f"CellRelay {__version__}")
@@ -149,12 +175,14 @@ class MainWindow(QMainWindow):
         brand_line.addWidget(brand)
         brand_line.addWidget(version, 0, Qt.AlignmentFlag.AlignBottom)
         brand_line.addStretch()
-        subtitle = PlainTextLabel("Excel에서 시작하는, 간편한 교육 할당")
+        subtitle = PlainTextLabel("Excel 명단 처리 자동화")
         subtitle.setObjectName("Subtitle")
         brand_layout.addLayout(brand_line)
         brand_layout.addWidget(subtitle)
         header_layout.addWidget(brand_mark)
         header_layout.addLayout(brand_layout, 1)
+        self.workflow_tabs = WorkflowTabs()
+        header_layout.addWidget(self.workflow_tabs)
         root_layout.addWidget(header)
 
         self.content_scroll = QScrollArea()
@@ -172,9 +200,8 @@ class MainWindow(QMainWindow):
         settings_layout.setContentsMargins(0, 0, 0, 0)
         settings_layout.setSpacing(16)
 
-        self.excel_group, excel_layout = self._section(
-            "1", "Excel 데이터", "같은 열에서 아래로 읽으며, 첫 빈 셀에서 종료합니다."
-        )
+        self.excel_description = PlainTextLabel()
+        self.excel_group, excel_layout = self._section("1", "Excel 데이터", self.excel_description)
         self.excel_path_edit = QLineEdit()
         self.excel_path_edit.setReadOnly(True)
         self.excel_path_edit.setPlaceholderText("사용자 명단이 담긴 Excel 파일을 선택하세요")
@@ -198,7 +225,8 @@ class MainWindow(QMainWindow):
         excel_fields.setHorizontalSpacing(14)
         excel_fields.setVerticalSpacing(6)
         excel_fields.addWidget(self._field_label("Sheet", self.sheet_combo), 0, 0)
-        excel_fields.addWidget(self._field_label("시작 셀", self.start_cell_edit), 0, 1)
+        self.start_cell_label = self._field_label("시작 셀", self.start_cell_edit)
+        excel_fields.addWidget(self.start_cell_label, 0, 1)
         excel_fields.addWidget(self.sheet_combo, 1, 0)
         excel_fields.addWidget(self.start_cell_edit, 1, 1)
         excel_fields.setColumnStretch(0, 2)
@@ -206,9 +234,8 @@ class MainWindow(QMainWindow):
         excel_layout.addLayout(excel_fields)
         settings_layout.addWidget(self.excel_group)
 
-        self.browser_group, browser_layout = self._section(
-            "2", "브라우저 연결", "로그인과 과정 선택은 직접 진행해 주세요."
-        )
+        self.browser_description = PlainTextLabel()
+        self.browser_group, browser_layout = self._section("2", "브라우저 연결", self.browser_description)
         self.url_edit = QLineEdit()
         self.url_edit.setPlaceholderText("https://skillbuilder.aws/login")
         self.url_edit.setToolTip("브라우저 열기 버튼으로 접속할 URL입니다.")
@@ -227,7 +254,8 @@ class MainWindow(QMainWindow):
             "text_clear",
         )
         self.workflow_combo.setToolTip("AWS 자동 할당 또는 수동 Action을 사용하는 Text Clear 모드를 선택하세요.")
-        browser_layout.addWidget(self._field_label("동작 방식", self.workflow_combo))
+        self.workflow_label = self._field_label("동작 방식", self.workflow_combo)
+        browser_layout.addWidget(self.workflow_label)
         browser_layout.addWidget(self.workflow_combo)
         browser_layout.addWidget(self._field_label("시작 URL", self.url_edit))
         browser_layout.addWidget(self.url_edit)
@@ -243,6 +271,13 @@ class MainWindow(QMainWindow):
         self.training_url_label = self._field_label("확인된 과정", self.training_url_edit)
         browser_layout.addWidget(self.training_url_label)
         browser_layout.addWidget(self.training_url_edit)
+        self.user_form_url_edit = QLineEdit()
+        self.user_form_url_edit.setReadOnly(True)
+        self.user_form_url_edit.setPlaceholderText("Admin → Users → Add individual user")
+        self.user_form_url_edit.setToolTip("사용자를 추가할 조직의 AWS Skill Builder 주소입니다.")
+        self.user_form_url_label = self._field_label("확인된 사용자 추가 화면", self.user_form_url_edit)
+        browser_layout.addWidget(self.user_form_url_label)
+        browser_layout.addWidget(self.user_form_url_edit)
 
         browser_buttons = QHBoxLayout()
         browser_buttons.setSpacing(8)
@@ -253,7 +288,7 @@ class MainWindow(QMainWindow):
         browser_buttons.addWidget(self.test_selector_button, 1)
         browser_layout.addSpacing(3)
         browser_layout.addLayout(browser_buttons)
-        self.ready_indicator_label = PlainTextLabel("과정 상세페이지에 도착하면 AWS 페이지 확인을 눌러주세요.")
+        self.ready_indicator_label = PlainTextLabel()
         self.ready_indicator_label.setObjectName("ReadyIndicator")
         browser_layout.addWidget(self.ready_indicator_label)
         settings_layout.addWidget(self.browser_group)
@@ -263,7 +298,7 @@ class MainWindow(QMainWindow):
         status_panel_layout = QVBoxLayout(self.status_panel)
         status_panel_layout.setContentsMargins(0, 0, 0, 0)
         status_panel_layout.setSpacing(16)
-        self.status_group, status_layout = self._section("", "실행 상태", "")
+        self.status_group, status_layout = self._section("", "실행 상태")
         self.state_value_label = QLabel(AppState.IDLE.value)
         self.state_value_label.setObjectName("StateBadge")
         self.state_value_label.setTextFormat(Qt.TextFormat.PlainText)
@@ -318,17 +353,11 @@ class MainWindow(QMainWindow):
         status_layout.addWidget(self.message_value_scroll)
         status_panel_layout.addWidget(self.status_group)
 
-        self.guide_group, guide_layout = self._section("", "시작 전 확인", "")
-        self.guide_label = PlainTextLabel(
-            "1. Excel 파일 · Sheet · 시작 셀을 선택하세요.\n"
-            "2. 브라우저에서 로그인 후 과정으로 이동하세요.\n"
-            "3. AWS 페이지 확인 후 시작을 누르세요."
-        )
+        self.guide_group, guide_layout = self._section("", "시작 전 확인")
+        self.guide_label = PlainTextLabel()
         self.guide_label.setObjectName("Helper")
         guide_layout.addWidget(self.guide_label)
-        self.audit_notice_label = PlainTextLabel(
-            "처리 완료 후 최종 등록 명단은 관리자가 별도로 대조해야 합니다."
-        )
+        self.audit_notice_label = PlainTextLabel()
         self.audit_notice_label.setObjectName("Helper")
         guide_layout.addSpacing(6)
         guide_layout.addWidget(self.audit_notice_label)
@@ -354,7 +383,7 @@ class MainWindow(QMainWindow):
         job_buttons.setSpacing(8)
         self.start_button = QPushButton("시작")
         self.start_button.setObjectName("PrimaryButton")
-        self.start_button.setToolTip("선택한 시작 셀부터 작업을 시작합니다. AWS 모드는 과정 확인이 필요합니다.")
+        self.start_button.setToolTip("선택한 시작 셀부터 작업합니다. AWS 작업은 먼저 대상 화면을 확인하세요.")
         self.pause_button = QPushButton("일시정지")
         self.pause_button.setToolTip("현재 작업을 안전한 경계에서 잠시 멈춥니다.")
         self.resume_button = QPushButton("재개")
@@ -372,7 +401,9 @@ class MainWindow(QMainWindow):
         self._update_responsive_layout()
 
     @staticmethod
-    def _section(step: str, title: str, description: str) -> tuple[QFrame, QVBoxLayout]:
+    def _section(
+        step: str, title: str, description: PlainTextLabel | None = None
+    ) -> tuple[QFrame, QVBoxLayout]:
         panel = QFrame()
         panel.setObjectName("Surface")
         panel.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
@@ -391,10 +422,9 @@ class MainWindow(QMainWindow):
         title_label.setObjectName("SectionTitle")
         title_row.addWidget(title_label, 1)
         layout.addLayout(title_row)
-        if description:
-            helper = PlainTextLabel(description)
-            helper.setObjectName("Helper")
-            layout.addWidget(helper)
+        if description is not None:
+            description.setObjectName("Helper")
+            layout.addWidget(description)
         layout.addSpacing(6)
         return panel, layout
 
@@ -447,14 +477,16 @@ class MainWindow(QMainWindow):
         self.pause_button.clicked.connect(self._controller.pause_job)
         self.resume_button.clicked.connect(self._controller.resume_job)
         self.stop_button.clicked.connect(self._controller.stop_job)
+        self.workflow_tabs.currentChanged.connect(self._update_mode_controls)
         self.workflow_combo.currentIndexChanged.connect(self._update_mode_controls)
 
         self._controller.state_changed.connect(self._on_state_changed)
         self._controller.sheets_changed.connect(self._on_sheets_changed)
         self._controller.progress_changed.connect(self._on_progress_changed)
         self._controller.message_changed.connect(self.message_value_label.setText)
-        self._controller.target_ready_changed.connect(self._on_target_ready_changed)
+        self._controller.target_ready_changed.connect(self._update_mode_controls)
         self._controller.training_confirmed.connect(self.training_url_edit.setText)
+        self._controller.user_form_confirmed.connect(self.user_form_url_edit.setText)
         self._controller.next_start_cell_changed.connect(self.start_cell_edit.setText)
         self._controller.shutdown_completed.connect(self._finish_close)
 
@@ -466,7 +498,13 @@ class MainWindow(QMainWindow):
         self.selector_edit.setText(settings.selector or "textarea")
         mode_index = self.workflow_combo.findData(settings.workflow_mode)
         self.workflow_combo.setCurrentIndex(max(0, mode_index))
+        self.workflow_tabs.setCurrentIndex(1 if settings.workflow_mode == "aws_add_user" else 0)
         self._update_mode_controls()
+
+    def _workflow_mode(self) -> str:
+        if self.workflow_tabs.currentIndex() == 1:
+            return "aws_add_user"
+        return str(self.workflow_combo.currentData())
 
     def _choose_excel_file(self) -> None:
         initial_dir = self.excel_path_edit.text() or str(Path.home())
@@ -486,13 +524,13 @@ class MainWindow(QMainWindow):
 
     def _test_target(self) -> None:
         self._controller.test_target(
-            str(self.workflow_combo.currentData()),
+            self._workflow_mode(),
             self.selector_edit.text(),
             self.url_edit.text(),
         )
 
     def _start_job(self) -> None:
-        workflow_mode = str(self.workflow_combo.currentData())
+        workflow_mode = self._workflow_mode()
         if workflow_mode == "aws_skill_builder":
             answer = QMessageBox.question(
                 self,
@@ -506,6 +544,22 @@ class MainWindow(QMainWindow):
                 "처리 후 관리자가 최종 등록 명단을 별도로 확보하여 대조하세요.\n\n"
                 f"확인된 과정: {self.training_url_edit.text()}\n\n"
                 "계속하시겠습니까?",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.No,
+            )
+            if answer != QMessageBox.StandardButton.Yes:
+                return
+        elif workflow_mode == "aws_add_user":
+            answer = QMessageBox.question(
+                self,
+                "AWS 사용자 추가 및 구독 할당",
+                "Excel의 시작 셀부터 첫 빈 ID까지 각 행을 처리합니다.\n"
+                "ID에 @samsung.com을 붙이고 Name을 입력합니다. "
+                "Team과 정확히 일치하는 팀에 Learner로 추가하고 구독을 할당합니다.\n\n"
+                "구독 좌석이 사용되거나 초대 메일이 발송될 수 있습니다. "
+                "중복된 행도 순서대로 처리하므로 명단과 대상 조직을 확인하세요.\n\n"
+                f"확인된 사용자 추가 화면\n{self.user_form_url_edit.text()}\n\n"
+                "사용자 추가를 시작하시겠습니까?",
                 QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
                 QMessageBox.StandardButton.No,
             )
@@ -553,17 +607,10 @@ class MainWindow(QMainWindow):
         self.start_cell_edit.setEnabled(not active)
         self.url_edit.setEnabled(not active)
         self.selector_edit.setEnabled(not active)
+        self.workflow_tabs.setEnabled(not active)
         self.workflow_combo.setEnabled(not active)
         self.open_browser_button.setEnabled(not active)
         self.test_selector_button.setEnabled(not active)
-        self.start_button.setEnabled(
-            state
-            in {
-                AppState.READY.value,
-                AppState.COMPLETED.value,
-                AppState.ERROR.value,
-            }
-        )
         self.pause_button.setEnabled(
             state in {AppState.INPUTTING.value, AppState.WAITING_FOR_CLEAR.value}
         )
@@ -574,58 +621,90 @@ class MainWindow(QMainWindow):
         self._update_mode_controls()
 
     def _update_mode_controls(self) -> None:
-        is_text_mode = self.workflow_combo.currentData() == "text_clear"
-        active = self.state_value_label.text() in {
-            AppState.INPUTTING.value,
-            AppState.WAITING_FOR_CLEAR.value,
-            AppState.PAUSED.value,
-            AppState.STOPPING.value,
-        }
-        self.selector_edit.setEnabled(is_text_mode and not active)
-        self.selector_label.setVisible(is_text_mode)
-        self.selector_edit.setVisible(is_text_mode)
-        self.training_url_label.setVisible(not is_text_mode)
-        self.training_url_edit.setVisible(not is_text_mode)
-        self.audit_notice_label.setVisible(not is_text_mode)
-        self.test_selector_button.setText(
-            "Text 영역 확인" if is_text_mode else "AWS 페이지 확인"
+        mode = self._workflow_mode()
+        adding = mode == "aws_add_user"
+        training = mode == "aws_skill_builder"
+        text_mode = mode == "text_clear"
+        # A verification may finish after the user has changed tabs. Always
+        # read the readiness of the selected task, ignoring other completions.
+        target_ready = (
+            self._controller.aws_add_user_ready if adding else self._controller.aws_page_ready
         )
-        self.test_selector_button.setToolTip(
-            "현재 페이지에서 입력 가능한 요소가 정확히 하나인지 확인합니다."
-            if is_text_mode else
-            "로그인 후 교육 상세 페이지로 이동한 다음 눌러주세요. 할당 대상 과정을 고정합니다."
-        )
-        self.test_selector_button.setEnabled(not active)
-        state_allows_start = self.state_value_label.text() in {
+        state = self.state_value_label.text()
+        state_allows_start = state in {
             AppState.READY.value,
             AppState.COMPLETED.value,
             AppState.ERROR.value,
         }
-        self.start_button.setEnabled(
-            state_allows_start and (is_text_mode or self._aws_page_ready)
+        self.start_button.setEnabled(state_allows_start and (text_mode or target_ready))
+        self.start_button.setText("추가 시작" if adding else "시작")
+        self.workflow_label.setVisible(not adding)
+        self.workflow_combo.setVisible(not adding)
+        self.selector_edit.setEnabled(text_mode and self.workflow_combo.isEnabled())
+        self.selector_label.setVisible(text_mode)
+        self.selector_edit.setVisible(text_mode)
+        self.training_url_label.setVisible(training)
+        self.training_url_edit.setVisible(training)
+        self.user_form_url_label.setVisible(adding)
+        self.user_form_url_edit.setVisible(adding)
+        self.audit_notice_label.setVisible(not text_mode)
+        self.start_cell_label.setText("ID 시작 셀" if adding else "시작 셀")
+        self.start_cell_edit.setAccessibleName(self.start_cell_label.text())
+        self.excel_description.setText(
+            "ID 열 바로 오른쪽에 Name 열을 두고, 같은 제목 행에 Team 열을 지정하세요."
+            if adding else "같은 열에서 아래로 읽으며, 첫 빈 셀에서 종료합니다."
         )
         set_style_property(
             self.ready_indicator_label, "ready",
-            "true" if self._aws_page_ready and not is_text_mode else "false",
+            "true" if target_ready and not text_mode else "false",
         )
-        self.ready_indicator_label.setText(
-            "입력 후 웹 Action은 직접 실행합니다. 빈 상태가 유지되면 다음 값을 입력합니다."
-            if is_text_mode else (
-                "과정 확인 완료 · 확인된 과정 URL을 확인한 후 시작하세요."
-                if self._aws_page_ready else
-                "과정 상세페이지에 도착하면 AWS 페이지 확인을 눌러주세요."
+        if adding:
+            self.browser_description.setText("로그인 후 Admin → Users → Add individual user로 이동하세요.")
+            self.test_selector_button.setText("추가 화면 확인")
+            self.test_selector_button.setToolTip("현재 사용자 추가 화면을 확인하고 이 조직에만 사용자를 추가합니다.")
+            self.ready_indicator_label.setText(
+                "확인 완료 · 사용자와 구독을 추가할 조직이 맞는지 확인하세요."
+                if target_ready else "사용자 추가 화면을 열고 ‘추가 화면 확인’을 누르세요."
             )
-        )
-        self.guide_label.setText(
-            "1. Excel 파일 · Sheet · 시작 셀을 선택하세요.\n"
-            "2. 브라우저를 열고 입력 영역을 확인하세요.\n"
-            "3. 시작 후 웹 Action은 직접 실행하세요."
-            if is_text_mode else
-            "1. Excel 파일 · Sheet · 시작 셀을 선택하세요.\n"
-            "2. 브라우저에서 로그인 후 과정으로 이동하세요.\n"
-            "3. AWS 페이지 확인 후 시작을 누르세요."
-        )
-        state = self.state_value_label.text()
+            self.guide_label.setText(
+                "1. ID에 @samsung.com을 붙여 이메일로 사용합니다.\n"
+                "2. 이름은 Name 값으로, 역할은 Learner로 지정합니다.\n"
+                "3. Team과 정확히 일치하는 팀을 선택하고 구독을 할당합니다."
+            )
+            self.audit_notice_label.setText(
+                "ID가 빈 첫 행에서 멈춥니다. 중복 행과 남은 구독 좌석을 확인하세요. "
+                "초대 메일이 발송될 수 있습니다."
+            )
+        elif text_mode:
+            self.browser_description.setText("브라우저에서 값을 입력할 페이지를 열어 주세요.")
+            self.test_selector_button.setText("Text 영역 확인")
+            self.test_selector_button.setToolTip("현재 페이지에서 입력 가능한 요소가 정확히 하나인지 확인합니다.")
+            self.ready_indicator_label.setText(
+                "입력 후 웹 Action은 직접 실행합니다. 빈 상태가 유지되면 다음 값을 입력합니다."
+            )
+            self.guide_label.setText(
+                "1. Excel 파일 · Sheet · 시작 셀을 선택하세요.\n"
+                "2. 브라우저를 열고 입력 영역을 확인하세요.\n"
+                "3. 시작 후 웹 Action은 직접 실행하세요."
+            )
+        else:
+            self.browser_description.setText("로그인과 과정 선택은 직접 진행해 주세요.")
+            self.test_selector_button.setText("AWS 페이지 확인")
+            self.test_selector_button.setToolTip(
+                "로그인 후 교육 상세 페이지로 이동한 다음 눌러주세요. 할당 대상 과정을 고정합니다."
+            )
+            self.ready_indicator_label.setText(
+                "과정 확인 완료 · 확인된 과정 URL을 확인한 후 시작하세요."
+                if target_ready else "과정 상세페이지에 도착하면 AWS 페이지 확인을 눌러주세요."
+            )
+            self.guide_label.setText(
+                "1. Excel 파일 · Sheet · 시작 셀을 선택하세요.\n"
+                "2. 브라우저에서 로그인 후 과정으로 이동하세요.\n"
+                "3. AWS 페이지 확인 후 시작을 누르세요."
+            )
+            self.audit_notice_label.setText(
+                "처리 완료 후 최종 등록 명단은 관리자가 별도로 대조해야 합니다."
+            )
         hints = {
             AppState.IDLE.value: "Excel 파일을 선택해 작업을 준비하세요.",
             AppState.LOADING_EXCEL.value: "Excel 데이터를 불러오는 중입니다.",
@@ -636,15 +715,11 @@ class MainWindow(QMainWindow):
             AppState.COMPLETED.value: "처리가 끝났습니다. 결과를 확인한 후 다음 작업을 준비하세요.",
             AppState.ERROR.value: "마지막 메시지를 확인하세요. 재시작 전 현재 처리 결과를 확인해 주세요.",
         }
-        self.action_hint_label.setText(hints.get(state, (
-            "준비가 완료되었습니다. 시작 버튼을 눌러주세요."
-            if is_text_mode or self._aws_page_ready else
-            "수동 로그인 후 교육 상세페이지에서 AWS 페이지 확인을 눌러주세요."
-        )))
-
-    def _on_target_ready_changed(self, ready: bool) -> None:
-        self._aws_page_ready = ready
-        self._update_mode_controls()
+        ready_hint = (
+            f"준비가 완료되었습니다. ‘{self.start_button.text()}’을 눌러주세요."
+            if text_mode or target_ready else self.ready_indicator_label.text()
+        )
+        self.action_hint_label.setText(hints.get(state, ready_hint))
 
     def _on_progress_changed(self, progress: ProgressSnapshot) -> None:
         self.cell_value_label.setText(progress.current_cell)
