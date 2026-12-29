@@ -121,6 +121,9 @@ class MainWindow(QMainWindow):
         super().__init__()
         self._controller = controller
         self._saved_settings = controller.settings
+        # The saved address belongs to training/Text Clear. A fresh user-add
+        # session starts at B5, even when reopening directly on that tab.
+        self._start_cells = [self._saved_settings.start_cell or "B5", "B5"]
         self._closing = False
         self._can_close = False
         self.setWindowTitle(f"CellRelay {__version__}")
@@ -477,7 +480,8 @@ class MainWindow(QMainWindow):
         self.pause_button.clicked.connect(self._controller.pause_job)
         self.resume_button.clicked.connect(self._controller.resume_job)
         self.stop_button.clicked.connect(self._controller.stop_job)
-        self.workflow_tabs.currentChanged.connect(self._update_mode_controls)
+        self.start_cell_edit.textChanged.connect(self._remember_start_cell)
+        self.workflow_tabs.currentChanged.connect(self._change_workflow_tab)
         self.workflow_combo.currentIndexChanged.connect(self._update_mode_controls)
 
         self._controller.state_changed.connect(self._on_state_changed)
@@ -493,12 +497,20 @@ class MainWindow(QMainWindow):
     def _apply_settings(self) -> None:
         settings = self._saved_settings
         self.excel_path_edit.setText(settings.excel_file)
-        self.start_cell_edit.setText(settings.start_cell or "B5")
+        self.start_cell_edit.setText(self._start_cells[0])
         self.url_edit.setText(settings.url)
         self.selector_edit.setText(settings.selector or "textarea")
         mode_index = self.workflow_combo.findData(settings.workflow_mode)
         self.workflow_combo.setCurrentIndex(max(0, mode_index))
         self.workflow_tabs.setCurrentIndex(1 if settings.workflow_mode == "aws_add_user" else 0)
+        self._update_mode_controls()
+
+    def _remember_start_cell(self, address: str) -> None:
+        # Includes the resume address sent by next_start_cell_changed.
+        self._start_cells[self.workflow_tabs.currentIndex()] = address
+
+    def _change_workflow_tab(self, index: int) -> None:
+        self.start_cell_edit.setText(self._start_cells[index])
         self._update_mode_controls()
 
     def _workflow_mode(self) -> str:

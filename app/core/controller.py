@@ -52,6 +52,7 @@ class CellRelayController(QObject):
         self._excel = ExcelReader()
         self._store = SettingsStore(project_root / "config")
         self._settings = self._store.load_settings()
+        self._job_start_cell = ""
         self._progress = ProgressSnapshot()
         self._browser_open = False
         self._browser_url = ""
@@ -310,7 +311,9 @@ class CellRelayController(QObject):
 
             self._settings.excel_file = str(requested_path)
             self._settings.sheet = sheet
-            self._settings.start_cell = self._excel.current_cell_address
+            self._job_start_cell = self._excel.current_cell_address
+            if workflow_mode != "aws_add_user":
+                self._settings.start_cell = self._job_start_cell
             self._settings.url = requested_url
             self._settings.selector = selector.strip()
             self._settings.workflow_mode = workflow_mode
@@ -842,7 +845,7 @@ class CellRelayController(QObject):
         runtime = RuntimeProgress(
             excel_file=self._settings.excel_file,
             sheet=self._settings.sheet,
-            start_cell=self._settings.start_cell,
+            start_cell=self._job_start_cell,
             current_cell=self._progress.current_cell,
             current_value=(
                 "" if self._settings.workflow_mode == "aws_add_user"

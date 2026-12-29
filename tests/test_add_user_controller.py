@@ -117,8 +117,11 @@ def test_tab_through_worker_and_back(controller, roster, monkeypatch, sample_use
     monkeypatch.setattr(
         QMessageBox, "question", lambda *args: QMessageBox.StandardButton.Yes
     )
+    controller._settings.start_cell = "B6"
     view = MainWindow(controller)
+    assert view.start_cell_edit.text() == "B6"
     view.workflow_tabs.setCurrentIndex(1)
+    assert view.start_cell_edit.text() == "B5"
     view.excel_path_edit.setText(str(roster))
     controller.load_excel(str(roster))
     view.open_browser_button.click()
@@ -154,6 +157,8 @@ def test_tab_through_worker_and_back(controller, roster, monkeypatch, sample_use
     assert not controller.aws_add_user_ready
     assert not view.start_button.isEnabled()
     assert controller._store.load_progress().last_completed_cell == f"B{4 + rows}"
+    assert controller._store.load_progress().start_cell == "B5"
+    assert controller._store.load_settings().start_cell == "B6"
     assert sample_user.user_id not in controller._store.progress_path.read_text("utf8")
     assert roster.read_bytes() == before
     view.close()
@@ -191,6 +196,22 @@ def commands(controller):
     pending = []
     c._add_user_command.connect(lambda *args: pending.append(args))
     return pending
+
+
+def test_manual_user_start_records_real_cell_without_changing_training(
+    controller, commands, roster
+):
+    c = controller
+    c._settings.start_cell = "D12"
+    c._on_user_form_tested(True, "OK", FORM)
+    c.start_job(str(roster), "Data", "b6", AWS_LOGIN_URL, "textarea", "aws_add_user")
+    assert commands[0][1].cell == "B6"
+    assert c.progress.total_items == 2
+    assert c._store.load_settings().start_cell == "D12"
+    assert c._store.load_progress().start_cell == "B6"
+    c.stop_job()
+    wait_until(lambda: c.state == AppState.READY)
+    assert c._store.load_progress().start_cell == "B6"
 
 
 def test_training_check_cannot_authorize_user_add(controller, commands, roster):

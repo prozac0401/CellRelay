@@ -156,7 +156,7 @@ def test_modes_show_only_relevant_target_settings(window, qapp):
 USER_FORM = "https://skillbuilder.aws/admin/organization/user/add?orgId=fixture"
 
 
-def test_user_tab_preserves_shared_settings_and_separates_verification(window, qapp):
+def test_user_tab_shares_sheet_but_separates_start_cell_and_verification(window, qapp):
     view, controller = window
     controller.set_state(AppState.READY)
     controller.set_target_ready(True)
@@ -177,7 +177,7 @@ def test_user_tab_preserves_shared_settings_and_separates_verification(window, q
     assert "Team" in view.excel_description.text()
     assert "@samsung.com" in view.guide_label.text()
     assert "Learner" in view.guide_label.text()
-    assert view.start_cell_edit.text() == "B8"
+    assert view.start_cell_edit.text() == "B5"
     assert view.sheet_combo.currentText() == "Data"
 
     view.test_selector_button.click()
@@ -186,6 +186,7 @@ def test_user_tab_preserves_shared_settings_and_separates_verification(window, q
     ]
     controller.set_target_ready(False)
     tabs.setCurrentIndex(0)
+    assert view.start_cell_edit.text() == "B8"
     # A delayed user-form result cannot enable the training job.
     controller.set_user_form(USER_FORM)
     assert not view.start_button.isEnabled()
@@ -193,10 +194,31 @@ def test_user_tab_preserves_shared_settings_and_separates_verification(window, q
     assert not view.training_url_edit.text()
     tabs.setCurrentIndex(1)
     assert view.start_button.isEnabled()
+    assert view.start_cell_edit.text() == "B5"
     assert view.user_form_url_edit.text() == USER_FORM
     controller.set_user_form("")
     assert not view.start_button.isEnabled()
     assert not view.user_form_url_edit.text()
+
+
+def test_user_tab_keeps_edits_and_resume_cell_separate_from_training(window):
+    view, controller = window
+    view.start_cell_edit.setText("B6")
+    view.workflow_tabs.setCurrentIndex(1)
+    assert view.start_cell_edit.text() == "B5"
+    view.start_cell_edit.setText("B9")
+    controller.set_state(AppState.READY)
+    controller.set_user_form(USER_FORM)
+    assert view.start_cell_edit.text() == "B9"
+    view.workflow_tabs.setCurrentIndex(0)
+    assert view.start_cell_edit.text() == "B6"
+    view.workflow_tabs.setCurrentIndex(1)
+    assert view.start_cell_edit.text() == "B9"
+    controller.next_start_cell_changed.emit("B18")
+    view.workflow_tabs.setCurrentIndex(0)
+    assert view.start_cell_edit.text() == "B6"
+    view.workflow_tabs.setCurrentIndex(1)
+    assert view.start_cell_edit.text() == "B18"
 
 
 def test_text_mode_preserved_when_switching_tabs(window):
@@ -216,12 +238,16 @@ def test_text_mode_preserved_when_switching_tabs(window):
 def test_saved_user_mode_reopens_on_its_tab_without_saved_confirmation(qapp):
     controller = FakeController()
     controller.settings.workflow_mode = "aws_add_user"
+    controller.settings.start_cell = "B6"
     controller.state = AppState.READY
     view = MainWindow(controller)
     try:
         assert view.workflow_tabs.currentIndex() == 1
+        assert view.start_cell_edit.text() == "B5"
         assert not view.user_form_url_edit.text()
         assert not view.start_button.isEnabled()
+        view.workflow_tabs.setCurrentIndex(0)
+        assert view.start_cell_edit.text() == "B6"
         assert not controller.calls
     finally:
         view.deleteLater()
